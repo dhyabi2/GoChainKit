@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"strings"
 
+	"github.com/lengzhao/GoChainKit/common/jsoncodec"
 	"golang.org/x/crypto/blake2b"
 )
 
@@ -81,17 +83,63 @@ func (s *Transactions) Decode(data []byte) (*Block, error) {
 		return nil, fmt.Errorf("nano: invalid transaction size")
 	}
 	var b Block
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&b); err != nil {
+	if err := jsoncodec.Canonical(data, &b); err != nil {
 		return nil, fmt.Errorf("nano decode: %w", err)
 	}
-	encoded, err := s.Encode(&b)
-	if err != nil {
+	if err := validateBlock(&b); err != nil {
 		return nil, err
 	}
-	if !bytes.Equal(data, encoded) {
-		return nil, fmt.Errorf("nano: noncanonical transaction or trailing bytes")
+	return &b, nil
+}
+
+// DecodeRPC accepts the block object (not the enclosing RPC response).
+// Field order and whitespace are insignificant. The optional link_as_account
+// is a redundant representation of link and must agree with it.
+func (s *Transactions) DecodeRPC(data []byte) (*Block, error) {
+	if len(data) == 0 || len(data) > s.maxBytes {
+		return nil, fmt.Errorf("nano: invalid transaction size")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, fmt.Errorf("nano: expected block object")
+	}
+	var b Block
+	var linkAccount string
+	// Consume each exact field name once. Struct decoding also accepts case aliases.
+	fields := map[string]*string{
+		"type": &b.Type, "account": &b.Account, "previous": &b.Previous,
+		"representative": &b.Representative, "balance": &b.Balance, "link": &b.Link,
+		"signature": &b.Signature, "work": &b.Work, "link_as_account": &linkAccount,
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, ok := key.(string)
+		dst := fields[name]
+		if !ok || dst == nil {
+			return nil, fmt.Errorf("nano: unknown or repeated block field")
+		}
+		delete(fields, name)
+		if err := dec.Decode(dst); err != nil {
+			return nil, fmt.Errorf("nano: %s: %w", name, err)
+		}
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') {
+		return nil, fmt.Errorf("nano: incomplete block")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("nano: trailing RPC data")
+	}
+	if err := validateBlock(&b); err != nil {
+		return nil, err
+	}
+	if _, absent := fields["link_as_account"]; !absent {
+		pub, err := AddressToPublicKey(linkAccount)
+		if err != nil || !strings.EqualFold(hex.EncodeToString(pub), b.Link) {
+			return nil, fmt.Errorf("nano: link_as_account does not match link")
+		}
 	}
 	return &b, nil
 }
@@ -129,9 +177,9 @@ func isHexBytes(s string, size int) bool {
 	return err == nil
 }
 
-// ParseRaw parses a decimal raw amount as a big integer; floats are never used.
+// ParseRaw accepts canonical unsigned decimal amounts fitting the 16-byte balance.
 func ParseRaw(s string) (*big.Int, error) {
-	if s == "" {
+	if len(s) == 0 || len(s) > 39 || (len(s) > 1 && s[0] == '0') {
 		return nil, fmt.Errorf("nano: invalid raw amount")
 	}
 	for _, r := range s {
@@ -140,7 +188,7 @@ func ParseRaw(s string) (*big.Int, error) {
 		}
 	}
 	raw, ok := new(big.Int).SetString(s, 10)
-	if !ok {
+	if !ok || raw.BitLen() > 128 {
 		return nil, fmt.Errorf("nano: invalid raw amount")
 	}
 	return raw, nil

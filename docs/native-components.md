@@ -42,6 +42,8 @@ block, err := xno.Decode(raw) // *nano.Block
 pub, err := nano.AddressToPublicKey("nano_...")
 ```
 
-导入路径 `github.com/lengzhao/GoChainKit/model/nano/adapter`。默认交易限额 1 MiB，可配置上限 4 MiB。`Decode` 拒绝未知字段、多余字节和非规范编码；`ParseRaw` 只接受十进制数字。
+导入路径 `github.com/lengzhao/GoChainKit/model/nano/adapter`。默认交易限额 1 MiB，可配置上限 4 MiB。`Decode` 拒绝未知字段、多余字节和非规范编码；`ParseRaw` 只接受 0 到 2^128−1 范围内的十进制 raw 整数，除 0 外禁止前导零。
 
-解码校验 `state` 类型、账户与代表地址、32 字节 `previous`/`link`、64 字节签名、8 字节 work 和十进制 `balance`。它不验证签名、工作量、余额上限、链上存在性或确认状态；这些属于节点 RPC 和执行模型。
+解码校验 `state` 类型、账户与代表地址、32 字节 `previous`/`link`、64 字节签名、8 字节 work 和十进制 `balance`。它不验证签名、工作量、链上存在性或确认状态；这些属于节点 RPC 和执行模型。
+
+对接 [Nano RPC 的 block_create](https://docs.nano.org/commands/rpc-protocol/#block_create) 时，将响应中的 `block` 对象单独传给 `DecodeRPC`。它允许空白和字段重排，检查可选的 `link_as_account` 与 `link` 一致，拒绝重复字段、其他扩展字段和尾随数据。再调用 `Encode` 可得到本库固定字段顺序的紧凑 JSON，不保留派生字段。
